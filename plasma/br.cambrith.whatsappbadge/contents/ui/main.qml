@@ -92,13 +92,15 @@ PlasmoidItem {
             id: badge
             visible: root.count > 0
             readonly property string label: root.count > 99 ? "99+" : String(root.count)
-            // ~half of the glyph, 10 px on the usual 20 px panel icon
-            readonly property int d: Math.max(10, Math.round(icon.paintedHeight * 0.5))
+            // Círculo de ~11 px no ícone de 20 px do painel; o número ocupa ~70%
+            // da altura e fica centralizado, com respiro até a borda vermelha
+            readonly property int d: Math.max(11, Math.round(icon.paintedHeight * 0.55))
+            readonly property int fontPx: Math.max(7, Math.round(d * 0.7))
 
             height: d
             width: label.length === 1 ? d
-                 : label.length === 2 ? d + Math.round(d * 0.45)
-                 : d + Math.round(d * 0.9)
+                 : label.length === 2 ? d + Math.round(d * 0.5)
+                 : d + Math.round(d * 1.0)
             radius: d / 2
             color: "#E5212E"
             antialiasing: true
@@ -116,7 +118,7 @@ PlasmoidItem {
                 font.family: "Inter"
                 font.weight: Font.Bold
                 font.features: { "tnum": 1 }
-                font.pixelSize: badge.label.length === 1 ? badge.d - 1 : badge.d - 2
+                font.pixelSize: badge.label.length === 1 ? badge.fontPx : badge.fontPx - 1
                 renderType: Text.NativeRendering
             }
         }
