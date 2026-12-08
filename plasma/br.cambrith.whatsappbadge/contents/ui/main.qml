@@ -92,10 +92,10 @@ PlasmoidItem {
             id: badge
             visible: root.count > 0
             readonly property string label: root.count > 99 ? "99+" : String(root.count)
-            // Círculo de ~11 px no ícone de 20 px do painel; o número ocupa ~70%
-            // da altura e fica centralizado, com respiro até a borda vermelha
-            readonly property int d: Math.max(11, Math.round(icon.paintedHeight * 0.55))
-            readonly property int fontPx: Math.max(7, Math.round(d * 0.7))
+            // Opção C escolhida: círculo de 9 px no ícone de ~20 px do painel,
+            // número de 7 px (6 px com dois dígitos) centralizado com respiro
+            readonly property int d: Math.max(9, Math.round(icon.paintedHeight * 0.45))
+            readonly property int fontPx: d - 2
 
             height: d
             width: label.length === 1 ? d
