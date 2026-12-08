@@ -519,7 +519,7 @@ try:
 
         if count > 0 and allow_badge:
             text = str(count) if count < 100 else "99+"
-            badge_h = high * 0.50
+            badge_h = high * 0.45
             if len(text) == 1:
                 badge_w = badge_h
             else:
@@ -605,7 +605,7 @@ try:
         try:
             _wa_pages.add(self)
             if _wa_state["dnd"]:
-                _call_page(self, "setAudioMuted", True)
+                _wa_push_dnd(self, True)
         except Exception:
             pass
     QWebEnginePage.__init__ = patched_page_init
@@ -618,14 +618,21 @@ try:
         return fn(page, value)
     def patched_set_audio_muted(self, muted):
         self._wa_want_muted = bool(muted)
-        return _call_page(self, "setAudioMuted", bool(muted) or _wa_state["dnd"])
+        return _call_page(self, "setAudioMuted", bool(muted))
     QWebEnginePage.setAudioMuted = patched_set_audio_muted
+
+    def _wa_push_dnd(page, dnd):
+        try:
+            page.runJavaScript("window.__waDnd=%s;" % ("true" if dnd else "false"))
+        except Exception:
+            pass
 
     def _wa_apply_dnd(dnd):
         _wa_state["dnd"] = dnd
         for pg in list(_wa_pages):
             try:
-                _call_page(pg, "setAudioMuted", bool(getattr(pg, "_wa_want_muted", False)) or dnd)
+                _call_page(pg, "setAudioMuted", bool(getattr(pg, "_wa_want_muted", False)))
+                _wa_push_dnd(pg, dnd)
             except Exception:
                 pass
         try:
@@ -667,9 +674,59 @@ try:
             _wa_start_dnd_monitor(self)
         except Exception:
             pass
+        try:
+            _wa_start_badge_service(self)
+        except Exception:
+            pass
     QApplication.__init__ = patched_app_init
 
+    # Notificações nativas: identificam o app (whatsapp.desktop) e, em Não Perturbe,
+    # pedem ao Plasma para não tocar o som de alerta.
+    try:
+        from zapzap.features.notifications.freedesktop_notification_backend import DBusConnection as _WaNotifConn
+        _orig_notif_notify = _WaNotifConn.notify
+        def _wa_notif_notify(self, notification):
+            try:
+                notification.hints["desktop-entry"] = "whatsapp"
+                if _wa_state["dnd"]:
+                    notification.hints["suppress-sound"] = True
+            except Exception:
+                pass
+            return _orig_notif_notify(self, notification)
+        _WaNotifConn.notify = _wa_notif_notify
+    except Exception:
+        pass
+
     orig_app_set_icon = QApplication.setWindowIcon
+
+    # Sem badge azul no dock: o Qt envia o contador ao Plasma (Unity LauncherEntry)
+    # via setBadgeNumber; a contagem passa a ir só para o lançador do painel superior.
+    try:
+        QApplication.setBadgeNumber = lambda *a, **k: None
+    except Exception:
+        pass
+
+    # Serviço D-Bus lido pelo lançador do painel superior (plasmoid br.cambrith.whatsappbadge)
+    from PyQt6.QtDBus import QDBusAbstractAdaptor
+    from PyQt6.QtCore import QObject, pyqtSlot, pyqtClassInfo
+
+    @pyqtClassInfo("D-Bus Interface", "br.cambrith.WhatsAppBadge")
+    class _WaBadgeAdaptor(QDBusAbstractAdaptor):
+        @pyqtSlot(result=int)
+        def Count(self):
+            # Em Não Perturbe o balão fica oculto, como no ícone da bandeja
+            return 0 if _wa_state["dnd"] else int(_wa_state["count"] or 0)
+
+    def _wa_start_badge_service(app):
+        try:
+            obj = QObject(app)
+            obj._adaptor = _WaBadgeAdaptor(obj)
+            bus = QDBusConnection.sessionBus()
+            if bus.registerService("br.cambrith.WhatsAppBadge"):
+                bus.registerObject("/Badge", obj)
+                app._wa_badge_obj = obj
+        except Exception as e:
+            sys.stderr.write(f"Aviso: serviço do badge não iniciado: {e}\n")
 
     # Conectar notificações para atualizar a bandeja e a barra de tarefas
     try:
@@ -677,6 +734,8 @@ try:
         orig_sys_tray_set_icon = SysTrayManager._set_icon
         def patched_sys_tray_set_icon(self, icon_type, number_notifications=0):
             orig_sys_tray_set_icon(self, icon_type, number_notifications)
+            if not self._settings.notification_counter_enabled:
+                number_notifications = 0
             _wa_state["count"] = number_notifications
             self._tray.setIcon(create_whatsapp_tray_icon(number_notifications))
             win_icon = create_whatsapp_window_icon(number_notifications)
@@ -1218,6 +1277,45 @@ try:
     })();
     """
 
+    JS_DND_SOUND_FILTER = """
+    (function() {
+        if (window.__waDndInstalled) return;
+        window.__waDndInstalled = true;
+        window.__waDnd = false;
+        // Som de notificação = curto, sem loop e sem clique/tecla recente do usuário.
+        // Áudios de voz, vídeos e chamadas (toque em loop) continuam tocando.
+        function userActive() {
+            try { return !!(navigator.userActivation && navigator.userActivation.isActive); }
+            catch (e) { return false; }
+        }
+        function isNotifSound(el) {
+            try {
+                if (!window.__waDnd || userActive()) return false;
+                if (el.loop || el instanceof HTMLVideoElement) return false;
+                var d = el.duration;
+                var longo = isFinite(d) && d >= 4;
+                if (!el.isConnected) return !longo;
+                return isFinite(d) && d > 0 && d < 4;
+            } catch (e) { return false; }
+        }
+        var origPlay = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function() {
+            if (isNotifSound(this)) return Promise.resolve();
+            return origPlay.apply(this, arguments);
+        };
+        if (window.AudioBufferSourceNode) {
+            var origStart = AudioBufferSourceNode.prototype.start;
+            AudioBufferSourceNode.prototype.start = function() {
+                try {
+                    var b = this.buffer;
+                    if (window.__waDnd && !userActive() && !this.loop && b && b.duration < 4) return;
+                } catch (e) {}
+                return origStart.apply(this, arguments);
+            };
+        }
+    })();
+    """
+
     def patched_configure_profile(self):
         orig_configure_profile(self)
         if self.profile:
@@ -1231,6 +1329,14 @@ try:
                 s_locale.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
                 s_locale.setSourceCode(JS_LOCALE_SCRIPT)
                 self.profile.scripts().insert(s_locale)
+
+                s_dnd = QWebEngineScript()
+                s_dnd.setName("whatsapp_web_dnd_sound_filter")
+                s_dnd.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+                s_dnd.setRunsOnSubFrames(False)
+                s_dnd.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+                s_dnd.setSourceCode(JS_DND_SOUND_FILTER)
+                self.profile.scripts().insert(s_dnd)
 
                 # 2. Injeta tradutor massivo contínuo no DocumentReady
                 s_trans = QWebEngineScript()
@@ -1246,6 +1352,18 @@ try:
 
 except Exception as e:
     sys.stderr.write(f"Aviso: falha ao aplicar patch do WhatsApp: {e}\n")
+
+# Rede de segurança: nenhum título de janela mostra "ZapZap" (ex.: painel de acesso rápido)
+try:
+    from PyQt6.QtWidgets import QWidget as _QW
+    _orig_set_title = _QW.setWindowTitle
+    def _set_title_sem_zapzap(self, t):
+        if isinstance(t, str) and "ZapZap" in t:
+            t = t.replace("ZapZap", "WhatsApp")
+        return _orig_set_title(self, t)
+    _QW.setWindowTitle = _set_title_sem_zapzap
+except Exception:
+    pass
 
 from zapzap.__main__ import main
 if __name__ == "__main__":

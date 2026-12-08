@@ -23,9 +23,10 @@
 - 🎨 **Ícones Vetoriais Otimizados e Nítidos**:
   - **Menu da Janela / Barra de Título (KWin/CSD)**: Ícone exclusivo de alto contraste e preenchimento perfeito em miniaturas (16px a 24px), garantindo nitidez sem serrilhado ou compressão em temas escuros e claros.
   - **Bandeja do Sistema (Systray)**: Logo ampliado e nítido (ícones em vários tamanhos, renderizados em super-sampling 8x) com badge vermelho pequeno no canto superior direito mostrando o número de mensagens.
-  - **Barra de Tarefas / Janela**: Ícone limpo, sem contador; as notificações aparecem apenas na bandeja.
+  - **Barra de Tarefas / Dock**: Ícone limpo, sem o badge azul do Plasma (o contador do Qt/Unity é desativado e o WhatsApp é excluído dos badges de notificações não lidas).
+  - **Lançador do painel com contador (KDE Plasma 6)**: widget `WhatsApp com contador` (`plasma/br.cambrith.whatsappbadge`) que substitui o lançador comum e mostra um balão vermelho compacto (~10 px, dígitos Inter Bold com hinting) no canto superior direito, lido pelo D-Bus `br.cambrith.WhatsAppBadge`.
 - 🚀 **Inicia com o sistema, escondido**: o instalador cria um autostart (`--hideStart`) que abre o app só na bandeja, sem abrir a janela.
-- 🔕 **Respeita o Não Perturbe do KDE**: com o modo ativo, o badge some da bandeja e todo o áudio (mensagens e ligações) é silenciado; ao desativar, tudo volta ao normal.
+- 🔕 **Respeita o Não Perturbe do KDE**: com o modo ativo, o balão some e **só o som de notificação de mensagens** é bloqueado (sons curtos, sem loop e sem clique recente, em `<audio>` e Web Audio); áudios de voz, vídeos e o toque de chamadas continuam funcionando. As notificações nativas também pedem `suppress-sound` ao Plasma.
 - 🚫 **Livre de Distrações**:
   - Remoção completa de banners e telas de solicitação de apoio/doação do backend ZapZap.
   - Rebranding 100% limpo com nome oficial "WhatsApp".
@@ -94,6 +95,8 @@ whatsapp-desktop-linux/
 │   └── whatsapp                # Script executável do launcher com os patches
 ├── desktop/
 │   └── whatsapp.desktop        # Entrada de aplicativo .desktop do padrão FreeDesktop
+├── plasma/
+│   └── br.cambrith.whatsappbadge/  # Widget do painel com balão de não lidas (Plasma 6)
 ├── icons/
 │   ├── whatsapp.svg            # Ícone vetorial oficial
 │   └── whatsapp-window.svg     # Ícone otimizado para a janela do aplicativo
