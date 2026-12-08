@@ -27,6 +27,9 @@ rm -f "$ICON_DIR/whatsapp.svg" "$ICON_DIR/whatsapp-window.svg"
 echo "Removendo atalhos desktop..."
 rm -f "$APP_DIR/whatsapp.desktop" "$APP_DIR/zapzap.desktop" "$HOME/.config/autostart/whatsapp.desktop"
 
+echo "Removendo o lançador com contador do Plasma..."
+rm -rf "$HOME/.local/share/plasma/plasmoids/br.cambrith.whatsappbadge"
+
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" 2>/dev/null || true
 fi

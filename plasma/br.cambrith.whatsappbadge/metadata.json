@@ -1,0 +1,16 @@
+{
+    "KPlugin": {
+        "Id": "br.cambrith.whatsappbadge",
+        "Name": "WhatsApp com contador",
+        "Name[pt_BR]": "WhatsApp com contador",
+        "Description": "Lançador do WhatsApp com balão vermelho de mensagens não lidas",
+        "Description[pt_BR]": "Lançador do WhatsApp com balão vermelho de mensagens não lidas",
+        "Icon": "whatsapp",
+        "Authors": [ { "Name": "cambrith" } ],
+        "Category": "Utilities",
+        "License": "GPL-2.0-or-later",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
