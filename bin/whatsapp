@@ -1350,6 +1350,299 @@ try:
                 pass
     WebView._configure_profile = patched_configure_profile
 
+    # 3. Deep links (whatsapp://, api.whatsapp.com, wa.me, chat.whatsapp.com)
+    import urllib.parse as _wa_urlparse
+    from PyQt6.QtCore import QUrl as _WaQUrl, QTextStream as _WaQTextStream, QTimer as _WaQTimer
+    from PyQt6.QtNetwork import QLocalServer as _WaQLocalServer, QLocalSocket as _WaQLocalSocket
+    from zapzap.app.single_application import SingleApplication as _WaSingleApp
+    from zapzap.app.main_window_controller import MainWindowController as _WaMainWindowCtrl
+    from zapzap.features.browser.web.page_controller import PageController as _WaPageCtrl
+    from zapzap.features.notifications.window_activation import activate_window as _wa_activate_window
+
+    _WA_ALLOWED_HTTP_HOSTS = frozenset({
+        "api.whatsapp.com",
+        "web.whatsapp.com",
+        "whatsapp.com",
+        "wa.me",
+        "chat.whatsapp.com",
+    })
+    _WA_PENDING_STARTUP = {"url": None}
+    _WA_ACTIVATION_TOKEN = {"value": None}
+    _WA_TOKEN_PREFIX = "zapzap://activation-token:"
+    _WA_DEEPLINK_SEQ = {"id": 0}
+
+    def _wa_is_allowed_http_host(hostname):
+        if not hostname:
+            return False
+        norm = hostname.rstrip(".").lower()
+        return norm in _WA_ALLOWED_HTTP_HOSTS or norm.endswith(".whatsapp.com")
+
+    def _wa_is_deeplink_arg(arg):
+        if not isinstance(arg, str):
+            return False
+        candidate = arg.strip()
+        if not candidate:
+            return False
+        if candidate == _WaSingleApp.RESTART_MESSAGE:
+            return True
+        parsed = _wa_urlparse.urlparse(candidate)
+        scheme = (parsed.scheme or "").lower()
+        if scheme == "whatsapp":
+            return True
+        if scheme in ("http", "https"):
+            if parsed.username or parsed.password:
+                return False
+            return _wa_is_allowed_http_host(parsed.hostname)
+        return False
+
+    def _wa_extract_deeplink(raw_args):
+        if not raw_args:
+            return None
+        # Ignora argv[0] (caminho do executável, que contém "whatsapp")
+        candidates = raw_args[1:] if len(raw_args) > 1 else []
+        for arg in candidates:
+            if _wa_is_deeplink_arg(arg):
+                return arg.strip()
+        return None
+
+    def _wa_normalize_deeplink(url):
+        if not isinstance(url, str):
+            return (None, None)
+        raw = url.strip()
+        if not raw:
+            return (None, None)
+        parsed = _wa_urlparse.urlparse(raw)
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("whatsapp", "http", "https"):
+            return (None, None)
+        if scheme in ("http", "https"):
+            if parsed.username or parsed.password:
+                return (None, None)
+            if not _wa_is_allowed_http_host(parsed.hostname):
+                return (None, None)
+
+        host = (parsed.hostname or "").rstrip(".").lower()
+        path_norm = parsed.path.rstrip("/").lower()
+
+        is_send = (
+            (scheme == "whatsapp" and (host == "send" or path_norm == "/send"))
+            or (
+                scheme in ("http", "https")
+                and host in ("api.whatsapp.com", "web.whatsapp.com")
+                and path_norm == "/send"
+            )
+        )
+        if is_send:
+            params = dict(_wa_urlparse.parse_qsl(parsed.query, keep_blank_values=False))
+            clean_params = {}
+            if "phone" in params:
+                digits = re.sub(r"\D+", "", params["phone"])
+                if digits:
+                    clean_params["phone"] = digits
+            if params.get("text"):
+                clean_params["text"] = params["text"]
+            qs = _wa_urlparse.urlencode(clean_params, quote_via=_wa_urlparse.quote)
+            if qs:
+                return (
+                    f"https://api.whatsapp.com/send?{qs}",
+                    f"https://web.whatsapp.com/send?{qs}",
+                )
+            return ("https://web.whatsapp.com/", "https://web.whatsapp.com/")
+
+        if scheme in ("http", "https") and host == "wa.me":
+            segments = [s for s in parsed.path.split("/") if s]
+            if segments:
+                first = segments[0]
+                digits = re.sub(r"\D+", "", first)
+                if digits and len(digits) >= 6 and digits == first.lstrip("+"):
+                    params = dict(_wa_urlparse.parse_qsl(parsed.query, keep_blank_values=False))
+                    clean_params = {"phone": digits}
+                    if params.get("text"):
+                        clean_params["text"] = params["text"]
+                    qs = _wa_urlparse.urlencode(clean_params, quote_via=_wa_urlparse.quote)
+                    return (
+                        f"https://api.whatsapp.com/send?{qs}",
+                        f"https://web.whatsapp.com/send?{qs}",
+                    )
+            return (raw, None)
+
+        if scheme == "whatsapp" and host == "chat":
+            params = dict(_wa_urlparse.parse_qsl(parsed.query, keep_blank_values=False))
+            code = (params.get("code") or "").strip()
+            if code:
+                qcode = _wa_urlparse.quote(code, safe="")
+                return (
+                    f"https://chat.whatsapp.com/{qcode}",
+                    f"https://web.whatsapp.com/accept?code={qcode}",
+                )
+
+        if scheme in ("http", "https") and host == "chat.whatsapp.com":
+            segments = [s for s in parsed.path.split("/") if s]
+            if segments and segments[0].lower() != "invite":
+                qcode = _wa_urlparse.quote(segments[0], safe="")
+                return (
+                    f"https://chat.whatsapp.com/{qcode}",
+                    f"https://web.whatsapp.com/accept?code={qcode}",
+                )
+
+        return (raw, None)
+
+    def _wa_single_app_init(self, appid, *argv):
+        QApplication.__init__(self, *argv)
+        self._appid = appid
+        self._activationWindow = None
+        self._activateOnMessage = False
+        self._outSocket = _WaQLocalSocket()
+        self._outSocket.connectToServer(self._appid)
+        self._isRunning = self._outSocket.waitForConnected()
+        self._outStream = None
+        self._inSocket = None
+        self._inStream = None
+        self._server = None
+        self.window = None
+        self._window_factory = None
+        self._interface_restarting = False
+
+        raw_args = argv[0] if argv else sys.argv
+        deeplink = _wa_extract_deeplink(raw_args)
+
+        if self._isRunning:
+            self._outStream = _WaQTextStream(self._outSocket)
+            if deeplink and deeplink != self.RESTART_MESSAGE:
+                token = os.environ.get("XDG_ACTIVATION_TOKEN", "").replace("\n", "").strip()
+                if token:
+                    self.sendMessage(_WA_TOKEN_PREFIX + token)
+            if deeplink:
+                self.sendMessage(deeplink)
+            sys.exit(0)
+        else:
+            if deeplink and deeplink != self.RESTART_MESSAGE:
+                _WA_PENDING_STARTUP["url"] = deeplink
+                if "--hideStart" in sys.argv:
+                    sys.argv[:] = [a for a in sys.argv if a != "--hideStart"]
+            error = self._outSocket.error()
+            if error == _WaQLocalSocket.LocalSocketError.ConnectionRefusedError:
+                self.close()
+                _WaQLocalServer.removeServer(self._appid)
+            self._outSocket = None
+            self._server = _WaQLocalServer()
+            self._server.listen(self._appid)
+            self._server.newConnection.connect(self._onNewConnection)
+    _WaSingleApp.__init__ = _wa_single_app_init
+
+    def _wa_main_xdg_open_chat(self, url):
+        if isinstance(url, str) and url.startswith(_WA_TOKEN_PREFIX):
+            token = url[len(_WA_TOKEN_PREFIX):].strip()
+            if token:
+                _WA_ACTIVATION_TOKEN["value"] = token
+                _wa_activate_window(self._window_host, token)
+            return
+
+        if self.app_settings is not None:
+            self.close_settings()
+
+        if self._window_host.isHidden() or self._window_host.isMinimized():
+            self.restore_window()
+
+        token = _WA_ACTIVATION_TOKEN.pop("value", None)
+        _wa_activate_window(self._window_host, token)
+
+        page = self._current_page_or_alert()
+        if page is not None:
+            if self.browser.pages.currentWidget() is not page:
+                self.browser.switch_to_page(page)
+            page.page().xdg_open_chat(url)
+    _WaMainWindowCtrl.xdgOpenChat = _wa_main_xdg_open_chat
+
+    def _wa_page_xdg_open_chat(self, url):
+        api_href, web_url = _wa_normalize_deeplink(url)
+        if not api_href and not web_url:
+            return
+
+        _WA_DEEPLINK_SEQ["id"] += 1
+        seq = _WA_DEEPLINK_SEQ["id"]
+
+        if not api_href:
+            if web_url:
+                self.setUrl(_WaQUrl(web_url))
+            return
+
+        import json as _wa_json
+        href_json = _wa_json.dumps(api_href)
+        js_probe = (
+            "(function(){"
+            "var ready = !!document.querySelector('#pane-side, #side, [data-testid=\"chat-list\"]');"
+            "if(!ready){return {ready:false};}"
+            "var prevMain = document.querySelector('#main');"
+            "var prevHeader = prevMain && prevMain.querySelector('header') ? prevMain.querySelector('header').innerText : '';"
+            "var prevComposer = prevMain && prevMain.querySelector('footer [contenteditable=\"true\"]') ? prevMain.querySelector('footer [contenteditable=\"true\"]').innerText : '';"
+            "var root = document.querySelector('#app') || document.body;"
+            "var a = document.createElement('a');"
+            f"a.href = {href_json};"
+            "a.rel = 'noopener noreferrer';"
+            "a.style.display = 'none';"
+            "root.appendChild(a);"
+            "a.click();"
+            "a.remove();"
+            "return {ready:true, prevHeader:prevHeader, prevComposer:prevComposer, prevHadMain:!!prevMain};"
+            "})();"
+        )
+
+        def _after_click(state):
+            if seq != _WA_DEEPLINK_SEQ["id"]:
+                return
+            if not isinstance(state, dict) or not state.get("ready"):
+                if web_url:
+                    self.setUrl(_WaQUrl(web_url))
+                return
+            if not web_url:
+                return
+
+            prev_header = _wa_json.dumps(state.get("prevHeader") or "")
+            prev_composer = _wa_json.dumps(state.get("prevComposer") or "")
+            prev_had_main = "true" if state.get("prevHadMain") else "false"
+
+            def _check_spa_result():
+                if seq != _WA_DEEPLINK_SEQ["id"]:
+                    return
+                verify_js = (
+                    "(function(){"
+                    "var m = document.querySelector('#main');"
+                    "var d = document.querySelector('[role=\"dialog\"]');"
+                    "if(d){return true;}"
+                    "if(!m){return false;}"
+                    "var h = m.querySelector('header') ? m.querySelector('header').innerText : '';"
+                    "var c = m.querySelector('footer [contenteditable=\"true\"]') ? m.querySelector('footer [contenteditable=\"true\"]').innerText : '';"
+                    f"if(!{prev_had_main}){{return true;}}"
+                    f"return (h !== {prev_header}) || (c !== {prev_composer});"
+                    "})();"
+                )
+                try:
+                    self.runJavaScript(
+                        verify_js,
+                        lambda opened: (None if opened else self.setUrl(_WaQUrl(web_url))),
+                    )
+                except RuntimeError:
+                    pass
+
+            _WaQTimer.singleShot(900, _check_spa_result)
+
+        self.runJavaScript(js_probe, _after_click)
+    _WaPageCtrl.xdg_open_chat = _wa_page_xdg_open_chat
+
+    _orig_webview_load_page = WebView.load_page
+    def _wa_webview_load_page(self):
+        pending = _WA_PENDING_STARTUP.get("url")
+        if pending and self.user.enable and self.whatsapp_page and not self._shutting_down:
+            _WA_PENDING_STARTUP["url"] = None
+            _api_href, web_url = _wa_normalize_deeplink(pending)
+            if web_url:
+                self.setPage(self.whatsapp_page)
+                self.load(_WaQUrl(web_url))
+                return
+        return _orig_webview_load_page(self)
+    WebView.load_page = _wa_webview_load_page
+
 except Exception as e:
     sys.stderr.write(f"Aviso: falha ao aplicar patch do WhatsApp: {e}\n")
 

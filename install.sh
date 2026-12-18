@@ -24,12 +24,25 @@ APP_DIR="$HOME/.local/share/applications"
 echo -e "${BLUE}[1/6]${NC} Criando diretórios do usuário..."
 mkdir -p "$BIN_DIR" "$ICON_DIR" "$APP_DIR"
 
-# 2. Copiar executável
+# 2. Copiar executável e garantir ambiente Python com zapzap + PyQt6
 echo -e "${BLUE}[2/6]${NC} Instalando binário em $BIN_DIR..."
 cp "$SCRIPT_DIR/bin/whatsapp" "$BIN_DIR/whatsapp"
 chmod +x "$BIN_DIR/whatsapp"
 # Criar link para zapzap para compatibilidade com chamadas existentes
 ln -sf "$BIN_DIR/whatsapp" "$BIN_DIR/zapzap"
+
+VENV_DIR="$HOME/.local/share/whatsapp-venv"
+if ! python3 -c "import zapzap, PyQt6.QtWebEngineWidgets" >/dev/null 2>&1; then
+    echo -e "${YELLOW}      zapzap/PyQt6 não encontrados no Python do sistema; configurando venv em $VENV_DIR...${NC}"
+    if [ ! -x "$VENV_DIR/bin/python" ]; then
+        python3 -m venv --system-site-packages "$VENV_DIR"
+    fi
+    if ! "$VENV_DIR/bin/python" -c "import zapzap, PyQt6.QtWebEngineWidgets" >/dev/null 2>&1; then
+        "$VENV_DIR/bin/pip" install --upgrade pip
+        "$VENV_DIR/bin/pip" install zapzap PyQt6 PyQt6-WebEngine
+    fi
+    sed -i "1s|^#!.*|#!$VENV_DIR/bin/python|" "$BIN_DIR/whatsapp"
+fi
 
 # 3. Copiar ícones
 echo -e "${BLUE}[3/6]${NC} Instalando ícones em $ICON_DIR..."
